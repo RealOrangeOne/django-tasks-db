@@ -20,7 +20,11 @@ if find_spec("django.tasks"):
     from django.tasks.base import (
         TaskResult as BaseTaskResult,
     )
-    from django.tasks.exceptions import InvalidTaskBackend, TaskResultDoesNotExist
+    from django.tasks.exceptions import (
+        InvalidTask,
+        InvalidTaskBackend,
+        TaskResultDoesNotExist,
+    )
     from django.tasks.signals import (
         task_enqueued,
         task_finished,
@@ -57,6 +61,9 @@ else:
             InvalidTaskBackendError as InvalidTaskBackend,
         )
         from django_tasks.exceptions import (  # type: ignore[assignment,no-redef,unused-ignore]
+            InvalidTaskError as InvalidTask,
+        )
+        from django_tasks.exceptions import (  # type: ignore[assignment,no-redef,unused-ignore]
             TaskResultDoesNotExist,
         )
         from django_tasks.signals import (  # type: ignore[no-redef,unused-ignore]
@@ -88,6 +95,7 @@ __all__ = [
     "DEFAULT_TASK_BACKEND_ALIAS",
     "DEFAULT_TASK_PRIORITY",
     "DEFAULT_TASK_QUEUE_NAME",
+    "InvalidTask",
     "InvalidTaskBackend",
     "TASK_MAX_PRIORITY",
     "TASK_MIN_PRIORITY",
