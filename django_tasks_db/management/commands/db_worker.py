@@ -22,6 +22,7 @@ from django_tasks_db.compat import (
     DEFAULT_TASK_BACKEND_ALIAS,
     DEFAULT_TASK_QUEUE_NAME,
     TASKS_LOGGER,
+    InvalidTask,
     InvalidTaskBackend,
     TaskContext,
     task_backends,
@@ -215,7 +216,7 @@ class Worker:
             try:
                 sender = type(db_task_result.task.get_backend())
                 task_result = db_task_result.task_result
-            except (ImportError, SuspiciousOperation):
+            except (ImportError, InvalidTask, SuspiciousOperation):
                 logger.exception("Task id=%s failed unexpectedly", db_task_result.id)
             else:
                 task_finished.send(

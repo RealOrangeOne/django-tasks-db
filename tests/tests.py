@@ -1271,6 +1271,30 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
             ],
         )
 
+    def test_task_in_unconfigured_queue_does_not_stop_the_worker(self) -> None:
+        # A task waiting in a queue that a later deploy removed from QUEUES.
+        with override_settings(
+            TASKS={
+                "default": {
+                    "BACKEND": "django_tasks_db.DatabaseBackend",
+                    "QUEUES": ["default", "queue-1", "retired-queue"],
+                }
+            }
+        ):
+            orphan = test_tasks.noop_task.using(queue_name="retired-queue").enqueue()
+        healthy = test_tasks.calculate_meaning_of_life.enqueue()
+
+        # Previously this raised InvalidTask: Queue 'retired-queue' is not valid for backend.
+        self.run_worker(queue_name="*")
+
+        # Read the orphan row directly: TaskResult.refresh() also raises InvalidTask.
+        self.assertEqual(
+            DBTaskResult.objects.get(id=orphan.id).status, TaskResultStatus.FAILED
+        )
+
+        healthy.refresh()
+        self.assertEqual(healthy.status, TaskResultStatus.SUCCESSFUL)
+
 
 @override_settings(
     TASKS={
@@ -1988,9 +2012,9 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
         result = test_tasks.failing_task_keyboard_interrupt.enqueue()
 
         process = self.start_worker(["--batch"])
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
 
-        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.returncode, 0, output)
 
         result.refresh()
         self.assertEqual(result.status, TaskResultStatus.FAILED)
