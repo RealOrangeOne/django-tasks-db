@@ -1284,16 +1284,16 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
             orphan = test_tasks.noop_task.using(queue_name="retired-queue").enqueue()
         healthy = test_tasks.calculate_meaning_of_life.enqueue()
 
-        # Today this raises InvalidTask: Queue 'retired-queue' is not valid for backend.
+        # Previously this raised InvalidTask: Queue 'retired-queue' is not valid for backend.
         self.run_worker(queue_name="*")
 
-        # Read the rows directly: TaskResult.refresh() raises InvalidTask for the orphan too.
+        # Read the orphan row directly: TaskResult.refresh() also raises InvalidTask.
         self.assertEqual(
             DBTaskResult.objects.get(id=orphan.id).status, TaskResultStatus.FAILED
         )
-        self.assertEqual(
-            DBTaskResult.objects.get(id=healthy.id).status, TaskResultStatus.SUCCESSFUL
-        )
+
+        healthy.refresh()
+        self.assertEqual(healthy.status, TaskResultStatus.SUCCESSFUL)
 
 
 @override_settings(
