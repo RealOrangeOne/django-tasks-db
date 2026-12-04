@@ -817,6 +817,18 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
         self.assertEqual(result.return_value, 42)
         self.assertEqual(result.errors, [])
 
+    def test_task_finished_signal_captures_exception(self) -> None:
+        test_tasks.failing_task_value_error.enqueue()
+
+        def finished_receiver(sender: Any, task_result: Any, **kwargs: Any) -> None:
+            self.assertIsInstance(sys.exc_info()[1], ValueError)
+
+        compat.task_finished.connect(finished_receiver, weak=False)
+        try:
+            self.run_worker()
+        finally:
+            compat.task_finished.disconnect(finished_receiver)
+
     @contextlib.contextmanager
     def _capture_worker_signals(
         self,
