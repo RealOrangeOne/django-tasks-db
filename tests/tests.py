@@ -1907,6 +1907,11 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
                     DBTaskResult.objects.get(id=result.id).worker_ids, []
                 )
 
+                # sending the signal too early sets status back to READY
+                time.sleep(0.1)
+                result.refresh()
+                self.assertIsNotNone(result.started_at)
+
                 process.send_signal(sig)
 
                 process.wait(timeout=WORKER_WAIT_TIMEOUT)
