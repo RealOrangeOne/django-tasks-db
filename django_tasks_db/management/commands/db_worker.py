@@ -286,21 +286,18 @@ class Command(BaseCommand):
         parser.set_defaults(verbosity=None)
         parser.add_argument(
             "--queue-name",
-            nargs="?",
             default=DEFAULT_TASK_QUEUE_NAME,
             type=str,
             help="The queues to process. Separate multiple with a comma. To process all queues, use '*' (default: %(default)r)",
         )
         parser.add_argument(
             "--exclude-queues",
-            nargs="?",
             default="",
             type=str,
             help="Queues to exclude. Separate multiple with a comma.",
         )
         parser.add_argument(
             "--interval",
-            nargs="?",
             default=1,
             type=valid_interval,
             help="The interval (in seconds) to wait, when there are no tasks in the queue, before checking for tasks again (default: %(default)r)",
@@ -318,7 +315,6 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--backend",
-            nargs="?",
             default=DEFAULT_TASK_BACKEND_ALIAS,
             type=valid_backend_name,
             dest="backend_name",
@@ -332,28 +328,24 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--max-tasks",
-            nargs="?",
             default=None,
             type=valid_max_tasks,
             help="If provided, the maximum number of tasks the worker will execute before exiting.",
         )
         parser.add_argument(
             "--worker-id",
-            nargs="?",
             type=validate_worker_id,
             help="Worker id. MUST be unique across worker pool (default: auto-generate)",
             default=get_random_string(32),
         )
         parser.add_argument(
             "--lock-file",
-            nargs="?",
             default=None,
             type=Path,
             help="If provided, hold a lock on this file while the worker is running. Can be used with the db_worker_healthcheck command.",
         )
         parser.add_argument(
             "--s6-notify-fd",
-            nargs="?",
             default=None,
             type=validate_fd,
             help="File descriptor for S6's notification channel.",
