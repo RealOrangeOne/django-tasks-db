@@ -1988,9 +1988,9 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
         result = test_tasks.failing_task_keyboard_interrupt.enqueue()
 
         process = self.start_worker(["--batch"])
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
 
-        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.returncode, 0, output)
 
         result.refresh()
         self.assertEqual(result.status, TaskResultStatus.FAILED)
