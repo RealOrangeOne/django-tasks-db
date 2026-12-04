@@ -1897,8 +1897,8 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
 
         process.terminate()
 
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
-        self.assertEqual(process.returncode, 0)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
+        self.assertEqual(process.returncode, 0, output)
 
     @skipIf(IS_WINDOWS, "Cannot emulate CTRL-C on Windows")
     def test_interrupt_signals(self) -> None:
@@ -1918,6 +1918,11 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
                 self.assertNotEqual(
                     DBTaskResult.objects.get(id=result.id).worker_ids, []
                 )
+
+                # sending the signal too early sets status back to READY
+                time.sleep(0.1)
+                result.refresh()
+                self.assertIsNotNone(result.started_at)
 
                 process.send_signal(sig)
 
@@ -2000,9 +2005,9 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
         result = test_tasks.failing_task_keyboard_interrupt.enqueue()
 
         process = self.start_worker(["--batch"])
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
 
-        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.returncode, 0, output)
 
         result.refresh()
         self.assertEqual(result.status, TaskResultStatus.FAILED)
@@ -2043,9 +2048,9 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
     def test_lock_file_released_on_graceful_exit(self) -> None:
         lock_file = self.temp_dir / "worker.lock"
         process = self.start_worker(["--batch"], lock_file=lock_file)
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
 
-        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.returncode, 0, output)
         self.assertFalse(lock_file.is_file())
 
     def test_lock_file_released_on_kill(self) -> None:
