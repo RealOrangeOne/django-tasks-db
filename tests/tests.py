@@ -1885,8 +1885,8 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
 
         process.terminate()
 
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
-        self.assertEqual(process.returncode, 0)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
+        self.assertEqual(process.returncode, 0, output)
 
     @skipIf(IS_WINDOWS, "Cannot emulate CTRL-C on Windows")
     def test_interrupt_signals(self) -> None:
