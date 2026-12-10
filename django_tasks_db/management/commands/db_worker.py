@@ -189,49 +189,56 @@ class Worker:
         Run the given task, marking it as successful or failed.
         """
         try:
-            self.running_task = True
-            self.status.mark_running_task(str(db_task_result.id))
-            task = db_task_result.task
-            task_result = db_task_result.task_result
-
-            backend_type = type(task.get_backend())
-
-            task_started.send(sender=backend_type, task_result=task_result)
-            if task.takes_context:
-                return_value = task.call(
-                    TaskContext(task_result=task_result),
-                    *task_result.args,
-                    **task_result.kwargs,
-                )
-            else:
-                return_value = task.call(*task_result.args, **task_result.kwargs)
-
-            # Setting the return and success value inside the error handling,
-            # So errors setting it (eg JSON encode) can still be recorded
-            db_task_result.set_successful(return_value)
-        except BaseException as e:
-            db_task_result.set_failed(e)
+            try:
+                self.running_task = True
+                self.status.mark_running_task(str(db_task_result.id))
+                task = db_task_result.task
+                task_result = db_task_result.task_result
+                backend_type = type(task.get_backend())
+            except BaseException as e:
+                self._fail_task(db_task_result, e)
+                return
 
             try:
-                sender = type(db_task_result.task.get_backend())
-                task_result = db_task_result.task_result
-            except (ImportError, SuspiciousOperation):
-                logger.exception("Task id=%s failed unexpectedly", db_task_result.id)
+                task_started.send(sender=backend_type, task_result=task_result)
+            except BaseException:
+                db_task_result.unclaim()
+                raise
+
+            try:
+                if task.takes_context:
+                    return_value = task.call(
+                        TaskContext(task_result=task_result),
+                        *task_result.args,
+                        **task_result.kwargs,
+                    )
+                else:
+                    return_value = task.call(*task_result.args, **task_result.kwargs)
+
+                # Keep result serialization errors within task failure handling.
+                db_task_result.set_successful(return_value)
+            except BaseException as e:
+                self._fail_task(db_task_result, e)
             else:
+                # A receiver exception must leave the completed task's outcome intact.
                 task_finished.send(
-                    sender=sender,
-                    task_result=task_result,
+                    sender=backend_type, task_result=db_task_result.task_result
                 )
-        else:
-            # Sent outside of the error handling, so an exception from a receiver
-            # doesn't mark a task which has already run as failed.
-            task_finished.send(
-                sender=backend_type, task_result=db_task_result.task_result
-            )
         finally:
             self.running_task = False
             self._run_tasks += 1
             self.status.mark_not_running_task()
+
+    @staticmethod
+    def _fail_task(db_task_result: DBTaskResult, exc: BaseException) -> None:
+        db_task_result.set_failed(exc)
+        try:
+            sender = type(db_task_result.task.get_backend())
+            task_result = db_task_result.task_result
+        except (ImportError, SuspiciousOperation):
+            logger.exception("Task id=%s failed unexpectedly", db_task_result.id)
+        else:
+            task_finished.send(sender=sender, task_result=task_result)
 
 
 def valid_backend_name(val: str) -> str:

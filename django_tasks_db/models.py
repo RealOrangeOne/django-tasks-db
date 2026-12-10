@@ -262,6 +262,14 @@ class DBTaskResult(GenericBase[P, T], models.Model):
         self.worker_ids = [*self.worker_ids, worker_id]
         self.save(update_fields=["status", "started_at", "worker_ids"])
 
+    def unclaim(self) -> None:
+        """Return a claimed task to the queue before it has run."""
+        self.status = TaskResultStatus.READY
+        self.started_at = None
+        self.worker_ids = self.worker_ids[:-1]
+        save = retry()(self.save)
+        save(update_fields=["status", "started_at", "worker_ids"])
+
     @retry()
     def set_successful(self, return_value: Any) -> None:
         self.status = TaskResultStatus.SUCCESSFUL
