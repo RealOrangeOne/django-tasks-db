@@ -4,7 +4,7 @@ import os
 import random
 import signal
 import sys
-import time
+import threading
 from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction
 from pathlib import Path
 from types import FrameType
@@ -59,8 +59,7 @@ class Worker:
         self.startup_delay = startup_delay
         self.max_tasks = max_tasks
 
-        self.running = True
-        self.running_task = False
+        self.should_stop = threading.Event()
         self._run_tasks = 0
 
         self.worker_id = worker_id
@@ -73,23 +72,19 @@ class Worker:
         )
 
     def shutdown(self, signum: int, frame: FrameType | None) -> None:
-        if not self.running:
+        if self.should_stop.is_set():
             logger.warning(
-                "Received %s - terminating current task.", signal.strsignal(signum)
+                "Received %s - shutting down immediately.", signal.strsignal(signum)
             )
             self.reset_signals()
             sys.exit(1)
+
+        self.should_stop.set()
 
         logger.warning(
             "Received %s - shutting down gracefully... (press Ctrl+C again to force)",
             signal.strsignal(signum),
         )
-        self.running = False
-
-        if not self.running_task:
-            # If we're not currently running a task, exit immediately.
-            # This is useful if we're currently in a `sleep`.
-            sys.exit(0)
 
     def configure_signals(self) -> None:
         signal.signal(signal.SIGINT, self.shutdown)
@@ -106,7 +101,7 @@ class Worker:
     def run(self) -> None:
         if self.startup_delay and self.interval:
             # Add a random small delay before starting to avoid a thundering herd
-            time.sleep(random.random())  # noqa: S311
+            self.should_stop.wait(random.random())  # noqa: S311
 
         if not self.status.mark_started():
             raise CommandError(
@@ -125,7 +120,7 @@ class Worker:
             ",".join(self.queue_names),
         )
 
-        while self.running:
+        while not self.should_stop.is_set():
             # Check for dropped/expired connections right after waking up
             close_old_connections()
 
@@ -174,22 +169,15 @@ class Worker:
                 )
                 return None
 
-            # Emulate Django's request behaviour and check for expired
-            # database connections periodically.
-            close_old_connections()
-
-            # If ctrl-c has just interrupted a task, self.running was cleared,
-            # and we should not sleep, but rather exit immediately.
-            if self.running and not task_result:
-                # Wait before checking for another task
-                time.sleep(self.interval)
+            # If no task was just run, wait before checking again.
+            if self.interval and task_result is None:
+                self.should_stop.wait(self.interval)
 
     def run_task(self, db_task_result: DBTaskResult) -> None:
         """
         Run the given task, marking it as successful or failed.
         """
         try:
-            self.running_task = True
             self.status.mark_running_task(str(db_task_result.id))
             task = db_task_result.task
             task_result = db_task_result.task_result
@@ -229,7 +217,6 @@ class Worker:
                 sender=backend_type, task_result=db_task_result.task_result
             )
         finally:
-            self.running_task = False
             self._run_tasks += 1
             self.status.mark_not_running_task()
 
