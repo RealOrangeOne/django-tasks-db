@@ -2077,15 +2077,21 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
     )
     def test_lock_file_contains_task_id(self) -> None:
         lock_file = self.temp_dir / "worker.lock"
+        test_tasks.noop_task.enqueue()
+        test_tasks.noop_task.enqueue()
         result = test_tasks.sleep_for.enqueue(1)
 
         self.start_worker(lock_file=lock_file)
 
+        call_command("db_worker_healthcheck", lock_file, stdout=StringIO())
+
         self.wait_for_running(result)
 
+        call_command("db_worker_healthcheck", lock_file, stdout=StringIO())
         self.assertEqual(lock_file.read_text(), f"{result.id}")
 
         self.wait_for_finished(result)
+        call_command("db_worker_healthcheck", lock_file, stdout=StringIO())
 
         self.assertEqual(lock_file.read_text(), "")
 
