@@ -131,7 +131,11 @@ class Worker:
             close_old_connections()
 
             tasks = DBTaskResult.objects.ready().filter(backend_name=self.backend_name)
-            if not self.process_all_queues:
+            if self.process_all_queues:
+                tasks = tasks.filter(
+                    queue_name__in=task_backends[self.backend_name].queues
+                )
+            else:
                 tasks = tasks.filter(queue_name__in=self.queue_names)
             if self.excluded_queue_names:
                 tasks = tasks.exclude(queue_name__in=self.excluded_queue_names)
@@ -290,7 +294,7 @@ class Command(BaseCommand):
             nargs="?",
             default=DEFAULT_TASK_QUEUE_NAME,
             type=str,
-            help="The queues to process. Separate multiple with a comma. To process all queues, use '*' (default: %(default)r)",
+            help="The queues to process. Separate multiple with a comma. To process all configured queues, use '*' (default: %(default)r)",
         )
         parser.add_argument(
             "--exclude-queues",

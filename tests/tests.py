@@ -1284,12 +1284,19 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
             orphan = test_tasks.noop_task.using(queue_name="retired-queue").enqueue()
         healthy = test_tasks.calculate_meaning_of_life.enqueue()
 
-        # Previously this raised InvalidTask: Queue 'retired-queue' is not valid for backend.
-        self.run_worker(queue_name="*")
+        expected_msg = "Queue 'retired-queue' is not valid for backend"
+        try:
+            self.run_worker(queue_name="*")
+        except InvalidTask as exc:
+            msg = str(exc)
+            if f"{expected_msg}." == msg:
+                self.fail(f"an unconfigured queue was selected: {msg}")
+            raise
 
-        # Read the orphan row directly: TaskResult.refresh() also raises InvalidTask.
+        with self.assertRaisesMessage(InvalidTask, expected_msg):
+            orphan.refresh()
         self.assertEqual(
-            DBTaskResult.objects.get(id=orphan.id).status, TaskResultStatus.FAILED
+            DBTaskResult.objects.get(id=orphan.id).status, TaskResultStatus.READY
         )
 
         healthy.refresh()
