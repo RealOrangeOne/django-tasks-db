@@ -23,7 +23,6 @@ class Command(BaseCommand):
             type=valid_max_age,
             help="Maximum age of the lock file (in seconds)",
             default=None,
-            nargs="?",
         )
 
     def handle(

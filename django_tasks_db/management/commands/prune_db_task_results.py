@@ -42,7 +42,6 @@ class Command(BaseCommand):
     def add_arguments(self, parser: ArgumentParser) -> None:
         parser.add_argument(
             "--backend",
-            nargs="?",
             default=DEFAULT_TASK_BACKEND_ALIAS,
             type=valid_backend_name,
             dest="backend",
@@ -50,21 +49,18 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--queue-name",
-            nargs="?",
             default=DEFAULT_TASK_QUEUE_NAME,
             type=str,
             help="The queues to process. Separate multiple with a comma. To process all queues, use '*' (default: %(default)r)",
         )
         parser.add_argument(
             "--min-age-days",
-            nargs="?",
             default=14,
             type=valid_positive_int,
             help="The minimum age (in days) of a finished task result to be pruned (default: %(default)r)",
         )
         parser.add_argument(
             "--failed-min-age-days",
-            nargs="?",
             default=None,
             type=valid_positive_int,
             help="The minimum age (in days) of a failed task result to be pruned (default: min-age-days)",
