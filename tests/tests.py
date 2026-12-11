@@ -2036,9 +2036,9 @@ class DatabaseWorkerProcessTestCase(TransactionTestCase):
     def test_lock_file_released_on_graceful_exit(self) -> None:
         lock_file = self.temp_dir / "worker.lock"
         process = self.start_worker(["--batch"], lock_file=lock_file)
-        process.wait(timeout=WORKER_WAIT_TIMEOUT)
+        output, _ = process.communicate(timeout=WORKER_WAIT_TIMEOUT)
 
-        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.returncode, 0, output)
         self.assertFalse(lock_file.is_file())
 
     def test_lock_file_released_on_kill(self) -> None:
