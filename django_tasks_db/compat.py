@@ -13,9 +13,11 @@ if find_spec("django.tasks"):
         TASK_MAX_PRIORITY,
         TASK_MIN_PRIORITY,
         Task,
-        TaskContext,
         TaskError,
         TaskResultStatus,
+    )
+    from django.tasks.base import (
+        TaskContext as BaseTaskContext,
     )
     from django.tasks.base import (
         TaskResult as BaseTaskResult,
@@ -46,9 +48,11 @@ else:
             TASK_MAX_PRIORITY,
             TASK_MIN_PRIORITY,
             Task,
-            TaskContext,
             TaskError,
             TaskResultStatus,
+        )
+        from django_tasks.base import (
+            TaskContext as _TaskContextWithoutP,
         )
         from django_tasks.base import (
             TaskResult as _TaskResultWithoutP,
@@ -73,6 +77,9 @@ else:
         T = TypeVar("T")
         P = ParamSpec("P")
 
+        class BaseTaskContext(_TaskContextWithoutP, Generic[P, T]):  # type: ignore[misc,no-redef,unused-ignore]
+            pass
+
         class BaseTaskResult(_TaskResultWithoutP[T], Generic[P, T]):  # type: ignore[misc,no-redef,unused-ignore]
             pass
     except (ImportError, ModuleNotFoundError) as e:
@@ -83,7 +90,7 @@ else:
 
 __all__ = [
     "BaseTaskBackend",
-    "BaseTaskResult",
+    "BaseTaskContext",
     "BaseTaskResult",
     "DEFAULT_TASK_BACKEND_ALIAS",
     "DEFAULT_TASK_PRIORITY",
@@ -93,7 +100,6 @@ __all__ = [
     "TASK_MIN_PRIORITY",
     "TASKS_LOGGER",
     "Task",
-    "TaskContext",
     "TaskError",
     "TaskResultDoesNotExist",
     "TaskResultStatus",

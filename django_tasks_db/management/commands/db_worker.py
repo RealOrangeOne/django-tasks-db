@@ -17,13 +17,12 @@ from django.db.utils import OperationalError
 from django.utils.autoreload import DJANGO_AUTORELOAD_ENV, run_with_reloader
 from django.utils.crypto import get_random_string
 
-from django_tasks_db.backend import DatabaseBackend
+from django_tasks_db.backend import DatabaseBackend, TaskContext
 from django_tasks_db.compat import (
     DEFAULT_TASK_BACKEND_ALIAS,
     DEFAULT_TASK_QUEUE_NAME,
     TASKS_LOGGER,
     InvalidTaskBackend,
-    TaskContext,
     task_backends,
     task_finished,
     task_started,
@@ -199,7 +198,9 @@ class Worker:
             task_started.send(sender=backend_type, task_result=task_result)
             if task.takes_context:
                 return_value = task.call(
-                    TaskContext(task_result=task_result),
+                    TaskContext(
+                        task_result=task_result, _ping_callback=self.status.ping
+                    ),
                     *task_result.args,
                     **task_result.kwargs,
                 )
