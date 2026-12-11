@@ -4,13 +4,14 @@ import os
 import random
 import signal
 import sys
-import time
+import threading
 from argparse import ArgumentParser, ArgumentTypeError, BooleanOptionalAction
 from pathlib import Path
 from types import FrameType
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
+from django.core.files import locks
 from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
 from django.db.utils import OperationalError
@@ -29,7 +30,11 @@ from django_tasks_db.compat import (
     task_started,
 )
 from django_tasks_db.models import DBTaskResult
-from django_tasks_db.utils import exclusive_transaction, is_locked_database_exception
+from django_tasks_db.utils import (
+    exclusive_transaction,
+    is_locked_database_exception,
+    retry,
+)
 from django_tasks_db.worker_status import WorkerStatus
 
 logger = logging.getLogger("django_tasks_db")
@@ -59,8 +64,8 @@ class Worker:
         self.startup_delay = startup_delay
         self.max_tasks = max_tasks
 
-        self.running = True
-        self.running_task = False
+        self._uninterruptible = threading.Lock()
+        self._signal_received = threading.Event()
         self._run_tasks = 0
 
         self.worker_id = worker_id
@@ -72,51 +77,83 @@ class Worker:
             s6_notify_fd=s6_notify_fd,
         )
 
+    @property
+    def running(self) -> bool:
+        return not self._signal_received.is_set()
+
     def shutdown(self, signum: int, frame: FrameType | None) -> None:
-        if not self.running:
-            logger.warning(
-                "Received %s - terminating current task.", signal.strsignal(signum)
-            )
-            self.reset_signals()
-            sys.exit(1)
+        if self._signal_received.is_set():
+            if not self._uninterruptible.acquire(blocking=False):
+                return
+            try:
+                logger.warning(
+                    "Received %s - terminating current task.", signal.strsignal(signum)
+                )
+                sys.exit(1)
+            finally:
+                self._uninterruptible.release()
+        else:
+            self._signal_received.set()
 
         logger.warning(
             "Received %s - shutting down gracefully... (press Ctrl+C again to force)",
             signal.strsignal(signum),
         )
-        self.running = False
 
-        if not self.running_task:
-            # If we're not currently running a task, exit immediately.
-            # This is useful if we're currently in a `sleep`.
-            sys.exit(0)
+    def reload(self, signum: int, frame: FrameType | None) -> None:
+        if self._signal_received.is_set():
+            logger.warning(
+                "Received %s - forcing shutdown...", signal.strsignal(signum)
+            )
+            sys.exit(1)
+        else:
+            self._signal_received.set()
 
-    def configure_signals(self) -> None:
-        signal.signal(signal.SIGINT, self.shutdown)
-        signal.signal(signal.SIGTERM, self.shutdown)
+        logger.warning("Received %s - shutting down...", signal.strsignal(signum))
+        for thread in threading.enumerate():
+            if "django-main-thread" == thread.name:
+                thread.join()
+                break
+        sys.exit(0)
+
+    def configure_signals(self, reloader: bool = False) -> None:
+        handler = self.reload if reloader else self.shutdown
+
+        signal.signal(signal.SIGINT, handler)
+        signal.signal(signal.SIGTERM, handler)
         if hasattr(signal, "SIGQUIT"):
-            signal.signal(signal.SIGQUIT, self.shutdown)
-
-    def reset_signals(self) -> None:
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
-        if hasattr(signal, "SIGQUIT"):
-            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+            signal.signal(signal.SIGQUIT, handler)
 
     def run(self) -> None:
-        if self.startup_delay and self.interval:
+        if self.startup_delay:
             # Add a random small delay before starting to avoid a thundering herd
-            time.sleep(random.random())  # noqa: S311
+            interval = min(5.0, max(0.001, self.interval))
+            delay = random.uniform(0.0001, interval)  # noqa: S311
+            self._signal_received.wait(timeout=delay)
+        if not self.running:
+            return
 
-        if not self.status.mark_started():
-            raise CommandError(
-                "Failed to mark worker as started - is another worker already running?"
-            )
+        with self._uninterruptible:
+            if not self.status.mark_started():
+                raise CommandError(
+                    "Failed to mark worker as started - is another worker already running?"
+                )
 
-        self._run()
+        try:
+            self._run()
+        finally:
+            with self._uninterruptible:
+                if not self.status.mark_stopped():
+                    raise CommandError("Failed to mark worker as stopped.")
 
-        if not self.status.mark_stopped():
-            raise CommandError("Failed to mark worker as stopped.")
+    def _enter_critical_section(self) -> bool:
+        return self._uninterruptible.acquire()
+
+    def _exit_critical_section(self) -> None:
+        try:
+            self._uninterruptible.release()
+        except RuntimeError:
+            pass
 
     def _run(self) -> None:
         logger.info(
@@ -129,34 +166,52 @@ class Worker:
             # Check for dropped/expired connections right after waking up
             close_old_connections()
 
-            tasks = DBTaskResult.objects.ready().filter(backend_name=self.backend_name)
-            if not self.process_all_queues:
-                tasks = tasks.filter(queue_name__in=self.queue_names)
-            if self.excluded_queue_names:
-                tasks = tasks.exclude(queue_name__in=self.excluded_queue_names)
+            self._enter_critical_section()
 
-            with exclusive_transaction(tasks.db):
-                try:
-                    task_result = tasks.get_locked()
-                    retrieved_task_result = True
+            try:
+                tasks = DBTaskResult.objects.ready().filter(
+                    backend_name=self.backend_name
+                )
+                if not self.process_all_queues:
+                    tasks = tasks.filter(queue_name__in=self.queue_names)
+                if self.excluded_queue_names:
+                    tasks = tasks.exclude(queue_name__in=self.excluded_queue_names)
 
-                    if task_result is not None:
-                        # "claim" the task, so it isn't run by another worker process
-                        task_result.claim(self.worker_id)
-                except OperationalError as e:
-                    retrieved_task_result = False
+                with exclusive_transaction(tasks.db):
+                    try:
+                        task_result = tasks.get_locked()
+                        retrieved_task_result = True
 
-                    # Ignore locked databases and keep trying.
-                    # It should unlock eventually.
-                    if is_locked_database_exception(e):
+                        if task_result is not None:
+                            # "claim" the task, so it isn't run by another worker process
+                            task_result.claim(self.worker_id)
+                    except OperationalError as e:
+                        retrieved_task_result = False
+
+                        # Ignore locked databases and keep trying.
+                        # It should unlock eventually.
+                        if is_locked_database_exception(e):
+                            task_result = None
+                        else:
+                            raise
+
+                self.status.ping()
+
+                if self.running and task_result is not None:
+                    self._exit_critical_section()
+                    self.run_task(task_result)
+                elif task_result is not None and retrieved_task_result:
+                    try:
+                        self._relinquish_task(task_result)
+                    finally:
+                        retrieved_task_result = False
                         task_result = None
-                    else:
-                        raise
+            finally:
+                # Emulate Django's request behaviour and check for expired
+                # database connections periodically.
+                close_old_connections()
 
-            self.status.ping()
-
-            if task_result is not None:
-                self.run_task(task_result)
+                self._exit_critical_section()
 
             if self.batch and retrieved_task_result and task_result is None:
                 # If we're running in "batch" mode, terminate the loop (and thus the worker)
@@ -164,7 +219,7 @@ class Worker:
                     "No more tasks to run for worker_id=%s - exiting gracefully.",
                     self.worker_id,
                 )
-                return None
+                return
 
             if self.max_tasks is not None and self._run_tasks >= self.max_tasks:
                 logger.info(
@@ -172,24 +227,19 @@ class Worker:
                     self._run_tasks,
                     self.worker_id,
                 )
-                return None
-
-            # Emulate Django's request behaviour and check for expired
-            # database connections periodically.
-            close_old_connections()
+                return
 
             # If ctrl-c has just interrupted a task, self.running was cleared,
             # and we should not sleep, but rather exit immediately.
             if self.running and not task_result:
                 # Wait before checking for another task
-                time.sleep(self.interval)
+                self._signal_received.wait(timeout=max(0.001, self.interval))
 
     def run_task(self, db_task_result: DBTaskResult) -> None:
         """
         Run the given task, marking it as successful or failed.
         """
         try:
-            self.running_task = True
             self.status.mark_running_task(str(db_task_result.id))
             task = db_task_result.task
             task_result = db_task_result.task_result
@@ -229,9 +279,40 @@ class Worker:
                 sender=backend_type, task_result=db_task_result.task_result
             )
         finally:
-            self.running_task = False
             self._run_tasks += 1
             self.status.mark_not_running_task()
+
+    @staticmethod
+    def _remove_last_match(items: list[str], needle: str) -> list[str]:
+        matching_offsets = [
+            offset
+            for offset, item in enumerate(reversed(items), start=1)
+            if item == needle
+        ]
+
+        if not matching_offsets:
+            return items
+
+        last_index = len(items) - matching_offsets[0]
+        return [item for index, item in enumerate(items) if index != last_index]
+
+    def _relinquish_task(self, claimed: DBTaskResult) -> None:
+        # revert the changes made by the claim operation
+        claim_field_names = {"started_at", "status"}
+        retry_func = retry(retries=5)(claimed.save)
+
+        claimed.refresh_from_db()
+        for fn in claim_field_names:
+            default = None
+            f = claimed._meta.get_field(fn)
+            if callable(func := getattr(f, "get_default", None)):
+                default = func()
+            setattr(claimed, fn, default)
+        worker_ids = self._remove_last_match(claimed.worker_ids, self.worker_id)
+        claimed.worker_ids = worker_ids
+        claim_field_names.add("worker_ids")
+
+        retry_func(update_fields=claim_field_names)
 
 
 def valid_backend_name(val: str) -> str:
@@ -404,6 +485,18 @@ class Command(BaseCommand):
         if excluded_queue_names and "*" not in queue_names:
             raise CommandError("--exclude-queues can only be used with --queue-name=*")
 
+        reload_child = "true" == os.environ.get(DJANGO_AUTORELOAD_ENV)
+        if reload and not reload_child:
+            try:
+                run_with_reloader(lambda: None)
+            finally:
+                if lock_file is not None and lock_file.exists():
+                    with lock_file.open("ab") as f:
+                        can_unlink = locks.lock(f, locks.LOCK_EX | locks.LOCK_NB)
+                    if can_unlink:
+                        lock_file.unlink(missing_ok=True)
+            return
+
         worker = Worker(
             queue_names=queue_names,
             interval=interval,
@@ -417,12 +510,8 @@ class Command(BaseCommand):
             s6_notify_fd=s6_notify_fd,
         )
 
+        worker.configure_signals(reloader=reload and reload_child)
         if reload:
-            if os.environ.get(DJANGO_AUTORELOAD_ENV) == "true":
-                # Only the child process should configure its signals
-                worker.configure_signals()
-
             run_with_reloader(worker.run)
         else:
-            worker.configure_signals()
             worker.run()
