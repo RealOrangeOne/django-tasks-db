@@ -22,6 +22,7 @@ from django_tasks_db.compat import (
     DEFAULT_TASK_BACKEND_ALIAS,
     DEFAULT_TASK_QUEUE_NAME,
     TASKS_LOGGER,
+    InvalidTask,
     InvalidTaskBackend,
     TaskContext,
     task_backends,
@@ -130,7 +131,11 @@ class Worker:
             close_old_connections()
 
             tasks = DBTaskResult.objects.ready().filter(backend_name=self.backend_name)
-            if not self.process_all_queues:
+            if self.process_all_queues:
+                tasks = tasks.filter(
+                    queue_name__in=task_backends[self.backend_name].queues
+                )
+            else:
                 tasks = tasks.filter(queue_name__in=self.queue_names)
             if self.excluded_queue_names:
                 tasks = tasks.exclude(queue_name__in=self.excluded_queue_names)
@@ -215,7 +220,7 @@ class Worker:
             try:
                 sender = type(db_task_result.task.get_backend())
                 task_result = db_task_result.task_result
-            except (ImportError, SuspiciousOperation):
+            except (ImportError, InvalidTask, SuspiciousOperation):
                 logger.exception("Task id=%s failed unexpectedly", db_task_result.id)
             else:
                 task_finished.send(
@@ -288,7 +293,7 @@ class Command(BaseCommand):
             "--queue-name",
             default=DEFAULT_TASK_QUEUE_NAME,
             type=str,
-            help="The queues to process. Separate multiple with a comma. To process all queues, use '*' (default: %(default)r)",
+            help="The queues to process. Separate multiple with a comma. To process all configured queues, use '*' (default: %(default)r)",
         )
         parser.add_argument(
             "--exclude-queues",
