@@ -1,3 +1,4 @@
+import glob
 import logging
 import math
 import os
@@ -11,6 +12,7 @@ from types import FrameType
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
+from django.core.files import locks
 from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
 from django.db.utils import OperationalError
@@ -404,6 +406,22 @@ class Command(BaseCommand):
         if excluded_queue_names and "*" not in queue_names:
             raise CommandError("--exclude-queues can only be used with --queue-name=*")
 
+        reload_child = "true" == os.environ.get(DJANGO_AUTORELOAD_ENV)
+        if reload and not reload_child:
+            try:
+                run_with_reloader(lambda: None)
+            finally:
+                if lock_file is not None and lock_file.exists():
+                    with lock_file.open("ab") as f:
+                        can_unlink = locks.lock(f, locks.LOCK_EX | locks.LOCK_NB)
+                    if can_unlink:
+                        shared_prefix = lock_file.with_suffix("").name
+                        glob_pattern = f"{glob.escape(shared_prefix)}.*.tid"
+                        for tid_file in lock_file.parent.glob(glob_pattern):
+                            tid_file.unlink(missing_ok=True)
+                        lock_file.unlink(missing_ok=True)
+            return
+
         worker = Worker(
             queue_names=queue_names,
             interval=interval,
@@ -418,7 +436,7 @@ class Command(BaseCommand):
         )
 
         if reload:
-            if os.environ.get(DJANGO_AUTORELOAD_ENV) == "true":
+            if reload_child:
                 # Only the child process should configure its signals
                 worker.configure_signals()
 
