@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from django import VERSION
@@ -12,6 +13,7 @@ from typing_extensions import ParamSpec
 
 from .compat import (
     BaseTaskBackend,
+    BaseTaskContext,
     BaseTaskResult,
     Task,
     TaskResultDoesNotExist,
@@ -24,6 +26,21 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 P = ParamSpec("P")
+
+
+@dataclass(frozen=True, slots=PY311, kw_only=True)  # type: ignore[literal-required]
+class TaskContext(BaseTaskContext[P, T]):  # type: ignore[misc]
+    _ping_callback: Callable[[], bool] | None = field(
+        default=None,
+        compare=False,
+        init=True,  # Needed to pass this field to dataclasses.replace().
+        repr=False,
+    )
+
+    def ping(self) -> bool:
+        if self._ping_callback is None:
+            raise RuntimeError("No worker ping callback is configured")
+        return self._ping_callback()
 
 
 @dataclass(frozen=True, slots=PY311, kw_only=True)  # type: ignore[literal-required]
