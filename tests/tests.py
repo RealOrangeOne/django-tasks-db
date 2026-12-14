@@ -79,7 +79,18 @@ from django_tasks_db.utils import (
 from django_tasks_db.worker_status import S6Notify, SDNotify
 from tests import tasks as test_tasks
 
+NUM_QUERIES_OFFSET = 3
 WORKER_WAIT_TIMEOUT = 5
+
+
+def expected_queries(tasks: int, *, additional: int = 0, m: int = 8) -> int:
+    offset = NUM_QUERIES_OFFSET
+    if additional:
+        offset += additional
+    if connection.vendor == "mysql":
+        m += 1
+        offset += 1
+    return (m * tasks) + offset
 
 
 def skipIfInMemoryDB() -> Any:  # noqa:N802
@@ -664,7 +675,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
                 self.assertEqual(result.status, TaskResultStatus.READY)
 
-                with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+                with self.assertNumQueries(expected_queries(1)):
                     self.run_worker()
 
                 self.assertEqual(result.status, TaskResultStatus.READY)
@@ -687,7 +698,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 4)
 
-        with self.assertNumQueries(28 if connection.vendor == "mysql" else 23):
+        with self.assertNumQueries(expected_queries(4)):
             self.run_worker()
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
@@ -695,7 +706,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
         self.assertEqual(DBTaskResult.objects.failed().count(), 1)
 
     def test_no_tasks(self) -> None:
-        with self.assertNumQueries(4 if connection.vendor == "mysql" else 3):
+        with self.assertNumQueries(expected_queries(0)):
             self.run_worker()
 
     def test_doesnt_process_different_queue(self) -> None:
@@ -703,12 +714,12 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(4 if connection.vendor == "mysql" else 3):
+        with self.assertNumQueries(expected_queries(0)):
             self.run_worker()
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker(queue_name=result.task.queue_name)
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
@@ -718,12 +729,12 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(4 if connection.vendor == "mysql" else 3):
+        with self.assertNumQueries(expected_queries(0)):
             self.run_worker()
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker(queue_name="*")
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
@@ -769,7 +780,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
         result = test_tasks.failing_task_value_error.enqueue()
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker()
 
         self.assertEqual(result.status, TaskResultStatus.READY)
@@ -881,7 +892,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
         result = test_tasks.complex_exception.enqueue()
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker()
 
         self.assertEqual(result.status, TaskResultStatus.READY)
@@ -926,12 +937,12 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(4 if connection.vendor == "mysql" else 3):
+        with self.assertNumQueries(expected_queries(0)):
             self.run_worker(backend_name="dummy")
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker(backend_name=result.backend)
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
@@ -1048,7 +1059,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
         self.assertEqual(DBTaskResult.objects.count(), 1)
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
 
-        with self.assertNumQueries(4 if connection.vendor == "mysql" else 3):
+        with self.assertNumQueries(expected_queries(0)):
             self.run_worker()
 
         self.assertEqual(DBTaskResult.objects.count(), 1)
@@ -1059,7 +1070,7 @@ class DatabaseBackendWorkerTestCase(TransactionTestCase):
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 1)
 
-        with self.assertNumQueries(10 if connection.vendor == "mysql" else 8):
+        with self.assertNumQueries(expected_queries(1)):
             self.run_worker()
 
         self.assertEqual(DBTaskResult.objects.ready().count(), 0)
