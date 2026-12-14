@@ -1448,6 +1448,55 @@ class DatabaseTaskResultTestCase(TransactionTestCase):
             DBTaskResult.objects.select_for_update(skip_locked=True)
         )
 
+    def test_stale_worker_cannot_record_success(self) -> None:
+        result = test_tasks.noop_task.enqueue()
+        db_result = DBTaskResult.objects.get(pk=result.id)
+        db_result.claim("worker-1")
+        old_started_at = db_result.started_at
+
+        # Keep a snapshot of worker 1's claim.
+        stale_worker_result = DBTaskResult.objects.get(pk=db_result.pk)
+
+        new_worker_result = DBTaskResult.objects.get(pk=db_result.pk)
+        time.sleep(0.1)
+        new_worker_result.claim("worker-2")
+        new_started_at = new_worker_result.started_at
+
+        stale_worker_result.set_successful({"stale": True})
+
+        db_result.refresh_from_db()
+        self.assertEqual(db_result.status, TaskResultStatus.RUNNING)
+        self.assertEqual(db_result.started_at, new_started_at)
+        self.assertEqual(db_result.worker_ids, ["worker-1", "worker-2"])
+        self.assertIsNone(db_result.finished_at)
+        self.assertIsNone(db_result.return_value)
+        self.assertNotEqual(db_result.started_at, old_started_at)
+
+    def test_stale_worker_cannot_record_failure(self) -> None:
+        result = test_tasks.noop_task.enqueue()
+        db_result = DBTaskResult.objects.get(pk=result.id)
+        db_result.claim("worker-1")
+        old_started_at = db_result.started_at
+
+        # Keep a snapshot of worker 1's claim.
+        stale_worker_result = DBTaskResult.objects.get(pk=db_result.pk)
+
+        new_worker_result = DBTaskResult.objects.get(pk=db_result.pk)
+        time.sleep(0.1)
+        new_worker_result.claim("worker-2")
+        new_started_at = new_worker_result.started_at
+
+        stale_worker_result.set_failed(RuntimeError("stale worker failure"))
+
+        db_result.refresh_from_db()
+        self.assertEqual(db_result.status, TaskResultStatus.RUNNING)
+        self.assertEqual(db_result.started_at, new_started_at)
+        self.assertEqual(db_result.worker_ids, ["worker-1", "worker-2"])
+        self.assertIsNone(db_result.finished_at)
+        self.assertEqual(db_result.exception_class_path, "")
+        self.assertEqual(db_result.traceback, "")
+        self.assertNotEqual(db_result.started_at, old_started_at)
+
     @exclusive_transaction()
     def test_lock_no_rows(self) -> None:
         self.assertEqual(DBTaskResult.objects.count(), 0)
