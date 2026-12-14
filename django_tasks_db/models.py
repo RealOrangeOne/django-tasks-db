@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
-from django.db import models
+from django.db import models, router
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.backends.ddl_references import Statement  # add this
 from django.db.models import F, Q
@@ -26,7 +26,7 @@ from .compat import (
     TaskError,
     TaskResultStatus,
 )
-from .utils import normalize_uuid, retry
+from .utils import exclusive_transaction, normalize_uuid, retry
 
 logger = logging.getLogger("django_tasks_db")
 
@@ -263,37 +263,45 @@ class DBTaskResult(GenericBase[P, T], models.Model):
         self.save(update_fields=["status", "started_at", "worker_ids"])
 
     @retry()
+    def _record(self) -> bool:
+        fields = {
+            "status",
+            "exception_class_path",
+            "finished_at",
+            "return_value",
+            "traceback",
+        }
+        write_db = router.db_for_write(self.__class__, instance=self)
+        self.finished_at = timezone.now()
+        qs = (
+            self.__class__.objects.using(write_db)
+            .running()
+            .filter(
+                pk=self.pk,
+                started_at=self.started_at,
+                worker_ids=self.worker_ids,
+            )
+        )
+        with exclusive_transaction(write_db):
+            claimed = qs.only("pk").select_for_update(skip_locked=False)
+            if not claimed.exists():
+                return False
+
+            self.save(using=write_db, update_fields=fields)
+        return True
+
     def set_successful(self, return_value: Any) -> None:
         self.status = TaskResultStatus.SUCCESSFUL
-        self.finished_at = timezone.now()
-        self.return_value = return_value
         self.exception_class_path = ""
+        self.return_value = return_value
         self.traceback = ""
 
-        self.save(
-            update_fields=[
-                "status",
-                "return_value",
-                "finished_at",
-                "exception_class_path",
-                "traceback",
-            ]
-        )
+        self._record()
 
-    @retry()
     def set_failed(self, exc: BaseException) -> None:
         self.status = TaskResultStatus.FAILED
-        self.finished_at = timezone.now()
         self.exception_class_path = f"{type(exc).__module__}.{type(exc).__qualname__}"
-        self.traceback = "".join(format_exception(exc))
         self.return_value = None
+        self.traceback = "".join(format_exception(exc))
 
-        self.save(
-            update_fields=[
-                "status",
-                "return_value",
-                "finished_at",
-                "exception_class_path",
-                "traceback",
-            ]
-        )
+        self._record()
